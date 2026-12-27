@@ -1,7 +1,7 @@
 use bitflags::bitflags;
 use crate::enums::constants::*;
 use nom7::number::complete::{*,{le_u16, le_u32, le_u8}};
-use nom7::bytes::streaming::take;
+use nom7::bytes::complete::take;
 use nom7::combinator::cond;
 use nom7::multi::count;
 use nom7::IResult;
@@ -146,8 +146,14 @@ impl Ace {
         let (i, ace_type) = le_u8(i)?;
         let (i, ace_flags) = le_u8(i)?;
         let (i, ace_size) = le_u16(i)?;
-        let (i, data) = take(ace_size as usize - 4)(i)?;
-        let (_j,ace_data_formatted) = AceFormat::parse(data, ace_type)?;
+        let body_len = (ace_size as usize).checked_sub(4).ok_or_else(|| {
+            nom7::Err::Error(nom7::error::Error::new(
+                i,
+                nom7::error::ErrorKind::LengthValue,
+            ))
+        })?;
+        let (i, data) = take(body_len)(i)?;
+        let (_j, ace_data_formatted) = AceFormat::parse(data, ace_type)?;
 
         let ace = Ace {
             ace_type,
@@ -170,28 +176,22 @@ pub enum AceFormat {
 impl AceFormat {
     pub fn parse(i: &[u8], ace_type: u8) -> IResult<&[u8], AceFormat>
     {
-        #[allow(clippy::if_same_then_else)]
-        if ace_type == ACCESS_ALLOWED_ACE_TYPE {
-            let data = AceFormat::AceAllowed(AccessAllowedAce::parse(i)?.1);
-            Ok((i, data))
-        }
-        else if ace_type == ACCESS_DENIED_ACE_TYPE { 
-            let data = AceFormat::AceAllowed(AccessAllowedAce::parse(i)?.1);
-            Ok((i, data))
-        }
-        else if ace_type == ACCESS_ALLOWED_OBJECT_ACE_TYPE {
-            let data = AceFormat::AceObjectAllowed(AccessAllowedObjectAce::parse(i)?.1);
-            Ok((i, data))
-        }
-        else if ace_type == ACCESS_DENIED_OBJECT_ACE_TYPE { 
-            let data = AceFormat::AceObjectAllowed(AccessAllowedObjectAce::parse(i)?.1);
-            Ok((i, data))
-        }
-        else {
-            panic!("Error during ACE data parsing to AceFormat!")
+        match ace_type {
+            ACCESS_ALLOWED_ACE_TYPE | ACCESS_DENIED_ACE_TYPE => {
+                let (rem, ace) = AccessAllowedAce::parse(i)?;
+                Ok((rem, AceFormat::AceAllowed(ace)))
+            }
+            ACCESS_ALLOWED_OBJECT_ACE_TYPE | ACCESS_DENIED_OBJECT_ACE_TYPE => {
+                let (rem, ace) = AccessAllowedObjectAce::parse(i)?;
+                Ok((rem, AceFormat::AceObjectAllowed(ace)))
+            }
+            _ => Err(nom7::Err::Error(nom7::error::Error::new(
+                i,
+                nom7::error::ErrorKind::Tag,
+            ))),
         }
     }
-    
+
     pub fn get_mask(value: &AceFormat) -> Option<u32>
     {
         match value {
@@ -303,9 +303,14 @@ bitflags! {
 impl ObjectAceFlags {
     pub fn parse(i: &[u8]) -> IResult<&[u8], ObjectAceFlags>
     {
-        let (i, flags) = le_u32(i)?;
-        let object_ace_flags = ObjectAceFlags::from_bits(flags).unwrap();
-        Ok((i, object_ace_flags))
+        let (rem, flags) = le_u32(i)?;
+        let object_ace_flags = ObjectAceFlags::from_bits(flags).ok_or_else(|| {
+            nom7::Err::Error(nom7::error::Error::new(
+                i,
+                nom7::error::ErrorKind::Verify,
+            ))
+        })?;
+        Ok((rem, object_ace_flags))
     }
 }
 
