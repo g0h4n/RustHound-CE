@@ -11,13 +11,18 @@ pub fn is_sid(input: &str) -> Result<bool, Box<dyn Error>> {
 pub fn sid_maker(sid: LdapSid, domain: &str) -> String {
     trace!("sid_maker before: {:?}",&sid);
 
+    let authority = sid.identifier_authority.value.get(5).copied().unwrap_or(0);
     let sub = sid.sub_authority.iter().map(|x| x.to_string()).collect::<Vec<String>>().join("-");
 
-    let result = format!("S-{}-{}-{}", sid.revision, sid.identifier_authority.value[5], sub);
+    let result = if sub.is_empty() {
+        format!("S-{}-{}", sid.revision, authority)
+    } else {
+        format!("S-{}-{}-{}", sid.revision, authority, sub)
+    };
 
     let final_sid = {
         if result.len() <= 16 {
-            format!("{}-{}", domain.to_uppercase(), result.to_owned())
+            format!("{}-{}", domain.to_uppercase(), result)
         } else {
             result
         }
@@ -42,6 +47,14 @@ pub fn objectsid_to_vec8(sid: &str) -> Vec<u8>
 /// Thanks to: <https://github.com/picketlink/picketlink/blob/master/modules/common/src/main/java/org/picketlink/common/util/LDAPUtil.java>
 pub fn _decode_guid(raw_guid: &[u8]) -> String
 {
+    if raw_guid.len() < 16 {
+        error!(
+            "GUID slice too short: expected at least 16 bytes, got {}",
+            raw_guid.len()
+        );
+        return String::new();
+    }
+
     // A byte-based String representation in the form of \[0]\[1]\[2]\[3]\[4]\[5]\[6]\[7]\[8]\[9]\[10]\[11]\[12]\[13]\[14]\[15]
     // A string representing the decoded value in the form of [3][2][1][0]-[5][4]-[7][6]-[8][9]-[10][11][12][13][14][15].
     let raw_guid = raw_guid.iter().map(|x| x & 0xFF).collect::<Vec<u8>>();
@@ -70,6 +83,14 @@ pub fn hex_push(blob: &[u8]) -> String {
 /// Function to get uuid from bin to string format
 pub fn bin_to_string(raw_guid: &[u8]) -> String
 {
+    if raw_guid.len() < 16 {
+        error!(
+            "GUID slice too short: expected at least 16 bytes, got {}",
+            raw_guid.len()
+        );
+        return String::new();
+    }
+
     // before: e2 49 30 00 aa 00 85 a2 11 d0 0d e6 bf 96 7a ba
     //         0  1  2  3  4  5  6  7  8  9  10 11 12 13 14 15
     // after: bf 96 7a ba - 0d e6 - 11 d0 - a2 85 - 00 aa 00 30 49 e2
@@ -92,6 +113,14 @@ pub fn bin_to_string(raw_guid: &[u8]) -> String
 
 /// Function to decode GUID from binary to string format with correct little-endian handling
 pub fn decode_guid_le(raw_guid: &[u8]) -> String {
+    if raw_guid.len() < 16 {
+        error!(
+            "GUID slice too short: expected at least 16 bytes, got {}",
+            raw_guid.len()
+        );
+        return String::new();
+    }
+
     // Correct GUID format with proper endianness
     let str_guid = format!(
         "{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
