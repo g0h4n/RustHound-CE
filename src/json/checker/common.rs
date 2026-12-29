@@ -824,7 +824,13 @@ pub fn add_trustdomain(
     vec_domains: &mut Vec<Domain>,
     vec_trusts: &mut [Trust]
 ) -> Result<(), Box<dyn Error>> {
-    if !&vec_trusts[0].target_domain_sid().to_string().contains("SID") {
+    let Some(first_trust) = vec_trusts.first() else {
+        return Ok(());
+    };
+    if vec_domains.is_empty() {
+        return Ok(());
+    }
+    if !first_trust.target_domain_sid().contains("SID") {
         let mut trusts: Vec<Trust> = Vec::new();
         for trust in vec_trusts {
             trusts.push(trust.to_owned());
@@ -836,7 +842,7 @@ pub fn add_trustdomain(
             *new_domain.properties_mut().highvalue_mut() = true;
             vec_domains.push(new_domain);
         }
-        *vec_domains[0].trusts_mut() = trusts.to_owned();
+        *vec_domains[0].trusts_mut() = trusts;
     }
     Ok(())
 }
