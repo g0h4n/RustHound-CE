@@ -46,16 +46,16 @@ pub fn decode_gpttmpl_bytes(raw: &[u8]) -> Result<String, GpoError> {
         return decode_utf16be(&raw[2..]);
     }
 
-    // Attempt standard UTF-8 first (valid ASCII is also valid UTF-8)
-    if let Ok(s) = std::str::from_utf8(raw) {
-        return Ok(s.to_string());
+    // Check for UTF-16LE without BOM before UTF-8: ASCII-based UTF-16LE uses
+    // NUL high bytes (0x00) which are valid UTF-8 and would otherwise decode as
+    // NUL-interleaved text instead of UTF-16LE.
+    if raw.len() >= 2 && raw.len() % 2 == 0 && raw[0] != 0 && raw[1] == 0 {
+        return decode_utf16le(raw);
     }
 
-    // If UTF-8 fails and byte length is even, check for UTF-16LE heuristic (common in Windows INF files)
-    if raw.len() >= 2 && raw.len() % 2 == 0 && raw[1] == 0 {
-        if let Ok(s) = decode_utf16le(raw) {
-            return Ok(s);
-        }
+    // Attempt standard UTF-8 (valid ASCII is also valid UTF-8)
+    if let Ok(s) = std::str::from_utf8(raw) {
+        return Ok(s.to_string());
     }
 
     Err(GpoError::InvalidEncoding(
