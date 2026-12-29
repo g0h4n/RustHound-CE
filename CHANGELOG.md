@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.5.54 - 2026-12-29
+
+### Added
+
+Offline, deterministic regression test suites for the parsers that handle untrusted Active Directory data, so malformed or truncated input is now caught by fixtures instead of reaching users as a crash. `tests/secdesc_sid_regression.rs` (18 tests) exercises the security-descriptor, SID, ACE, ACL and GUID helpers on truncated buffers, malformed headers and empty/null DACLs; `tests/gplink_uac_gpo_regression.rs` (10 tests) covers the `gplink`, `uacflags` and `GptTmpl.inf` parsers plus `Groups.xml`, including DTD/XXE, CDATA and invalid-UTF-8 rejection; `tests/json_invariants.rs` (9 tests) checks the BloodHound CE JSON output invariants. Part of [#127](https://github.com/g0h4n/RustHound-CE/issues/127). Thanks to [@ABiswasDev](https://github.com/ABiswasDev) ([#128](https://github.com/g0h4n/RustHound-CE/pull/128), [#129](https://github.com/g0h4n/RustHound-CE/pull/129), [#130](https://github.com/g0h4n/RustHound-CE/pull/130)).
+
+### Changed
+
+Updated `ROADMAP.md` arguments list.
+
+### Fixed
+
+Hardened the binary parsers in `src/enums/secdesc.rs` and `src/enums/sid.rs` against panics on malformed or truncated AD data. `take` moved from the streaming to the complete `nom` variant, so a short buffer returns a parse error instead of `Incomplete`; `Ace::parse` guards the ACE body length with `checked_sub(4)` instead of subtracting and underflowing when `ace_size < 4`; `AceFormat::parse` returns a parse error for unrecognized ACE types (audit, callback, ...) instead of `panic!`; `ObjectAceFlags::parse` returns an error on reserved or unknown bits instead of `unwrap()`. In `sid.rs`, `sid_maker` no longer indexes `identifier_authority.value[5]` or assumes a non-empty sub-authority, and `decode_guid_le`, `_decode_guid` and `bin_to_string` reject slices shorter than 16 bytes. Untrusted security descriptors and SIDs can no longer crash a collection. Thanks to [@ABiswasDev](https://github.com/ABiswasDev) ([#128](https://github.com/g0h4n/RustHound-CE/pull/128)).
+
+BOM-less UTF-16LE `GptTmpl.inf` files were decoded into corrupted, NUL-interleaved text. `decode_gpttmpl_bytes` tried UTF-8 first, and because the NUL high bytes of ASCII UTF-16LE are valid UTF-8, the file decoded "successfully" instead of falling through to the UTF-16LE path. The decoder now detects the BOM-less UTF-16LE pattern (even length, first byte non-zero, second byte zero) before attempting UTF-8, so GPO privilege-rights and restricted-group collection from such templates is parsed correctly. Thanks to [@ABiswasDev](https://github.com/ABiswasDev) ([#129](https://github.com/g0h4n/RustHound-CE/pull/129)).
+
+`add_trustdomain` in `src/json/checker/common.rs` indexed `vec_trusts[0]` and `vec_domains[0]` without bounds checks, panicking when the trust or domain vector was empty. It now returns early through `vec_trusts.first()` and a `vec_domains.is_empty()` guard. Thanks to [@ABiswasDev](https://github.com/ABiswasDev) ([#130](https://github.com/g0h4n/RustHound-CE/pull/130)).
+
 ## 2.5.53 - 2026-11-24
 
 ### Fixed

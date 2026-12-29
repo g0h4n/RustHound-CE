@@ -86,3 +86,4 @@ More information and examples with how to compile RustHound-CE or how to use Rus
 [![](https://github.com/n3oari.png?size=50)](https://github.com/n3oari)
 [![](https://github.com/thankgod4rob.png?size=50)](https://github.com/thankgod4rob)
 [![](https://github.com/bandrel.png?size=50)](https://github.com/bandrel)
+[![](https://github.com/ABiswasDev.png?size=50)](https://github.com/ABiswasDev)
