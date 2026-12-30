@@ -23,6 +23,7 @@ use log::{info, debug, error, trace};
 use std::io::{self, Write, stdin};
 use std::collections::HashMap;
 use std::error::Error;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Connect to the DC and authenticate, returning a ready `ldap3::Ldap` session.
 /// The method is picked from `options`: certificate (`pfx` or `crt`/`key`),
@@ -347,10 +348,15 @@ fn range_high(key: &str) -> Option<usize> {
 }
 
 /// Structure containing the LDAP connection arguments.
+#[derive(Zeroize, ZeroizeOnDrop)]
 struct LdapArgs {
+    #[zeroize(skip)]
     s_url: String,
+    #[zeroize(skip)]
     _s_dc: Vec<String>,
+    #[zeroize(skip)]
     _s_email: String,
+    #[zeroize(skip)]
     s_username: String,
     s_password: String,
     s_ntlm_password: Option<String>,
@@ -419,7 +425,7 @@ fn ldap_constructor(
     // parse_hash returns None for both absent and malformed; use_ntlm already
     // distinguishes them, so a present-but-malformed hash is a hard error.
     let s_ntlm_password = if use_ntlm {
-        match parse_hash(hashes) {
+        match parse_hash(hashes).map(Zeroizing::new) {
             Some(nt) => Some(nt_hash_to_ntlm_password(&nt)),
             None => {
                 error!("Invalid NT hash: expected 'LMHASH:NTHASH', ':NTHASH' or a bare 32-hex NT hash");
@@ -431,15 +437,14 @@ fn ldap_constructor(
     };
 
     // Password prompt (skip for NTLM hash, Kerberos, and certificate auth)
-    let mut _s_password: String = String::new();
-    if !use_ntlm && !_s_username.contains("not set") && !kerberos && !use_cert {
-        _s_password = match password {
+    let s_password = if !use_ntlm && !_s_username.contains("not set") && !kerberos && !use_cert {
+        match password {
             Some(p) => p.to_owned(),
-            None => rpassword::prompt_password("Password: ").unwrap_or("not set".to_string()),
-        };
+            None => rpassword::prompt_password("Password: ").unwrap_or_else(|_| "not set".to_string()),
+        }
     } else {
-        _s_password = password.unwrap_or("not set").to_owned();
-    }
+        password.unwrap_or("not set").to_owned()
+    };
 
     debug!("IP: {}", ip.unwrap_or("not set"));
     debug!("PORT: {}", match port { Some(p) => p.to_string(), None => "not set".to_owned() });
@@ -453,7 +458,7 @@ fn ldap_constructor(
     } else if use_ntlm {
         debug!("Auth: NTLM pass-the-hash");
     } else {
-        debug!("Password: {}", password_state(&_s_password));
+        debug!("Password: {}", password_state(&s_password));
     }
     debug!("DC: {:?}", s_dc);
     debug!("Kerberos: {:?}", kerberos);
@@ -463,7 +468,7 @@ fn ldap_constructor(
         _s_dc: s_dc,
         _s_email: s_email.to_string().to_lowercase(),
         s_username: if use_ntlm { _s_username.to_string() } else { s_email.to_string().to_lowercase() },
-        s_password: _s_password.to_string(),
+        s_password,
         s_ntlm_password,
     })
 }
@@ -471,12 +476,16 @@ fn ldap_constructor(
 /// Encode an NT hash into a password string that triggers pass-the-hash
 /// in the sspi crate's NTLM implementation.
 fn nt_hash_to_ntlm_password(nt: &[u8; 16]) -> String {
-    let hex: String = nt.iter().map(|b| format!("{b:02X}")).collect();
-    let bytes = hex.as_bytes();
-    let mut password = String::new();
-    for pair in bytes.chunks(2) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut hex = Zeroizing::new([0u8; 32]);
+    for (i, &b) in nt.iter().enumerate() {
+        hex[i * 2] = HEX[(b >> 4) as usize];
+        hex[i * 2 + 1] = HEX[(b & 0x0F) as usize];
+    }
+    let mut password = String::with_capacity(16 * 3 + 256);
+    for pair in hex.chunks_exact(2) {
         let low_byte = pair[0] as u32;
-        let high_byte = if pair.len() > 1 { pair[1] as u32 } else { 0 };
+        let high_byte = pair[1] as u32;
         let code_point = (high_byte << 8) | low_byte;
         password.push(char::from_u32(code_point).unwrap_or('\0'));
     }
@@ -672,6 +681,27 @@ mod tests {
         assert_eq!(password_state("S3cret!"), "(set)");
         assert_eq!(password_state("not set"), "(not set)");
         assert_eq!(password_state(""), "(not set)");
+    }
+
+    #[test]
+    fn ldap_args_zeroizes_passwords_and_implements_zeroize_on_drop() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<LdapArgs>();
+
+        let mut args = LdapArgs {
+            s_url: "ldaps://dc01.corp.local:636".to_string(),
+            _s_dc: vec!["DC=corp,DC=local".to_string()],
+            _s_email: "alice@corp.local".to_string(),
+            s_username: "alice@corp.local".to_string(),
+            s_password: "SuperSecretPassword!".to_string(),
+            s_ntlm_password: Some("ntlm-encoded-secret".to_string()),
+        };
+
+        args.zeroize();
+        assert!(args.s_password.is_empty());
+        assert_eq!(args.s_ntlm_password, None);
+        assert_eq!(args.s_url, "ldaps://dc01.corp.local:636");
+        assert_eq!(args.s_username, "alice@corp.local");
     }
 
     #[test]

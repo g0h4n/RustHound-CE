@@ -12,6 +12,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use log::{debug, trace, warn};
+use zeroize::{Zeroize, Zeroizing};
 
 use picky_asn1::bit_string::BitString;
 use picky_asn1::date::Date;
@@ -47,13 +48,13 @@ pub async fn kerberos_material_for(
     ccache_path: &str,
     spn: &str,
     kdc: &str,
-) -> Result<(Vec<u8>, [u8; 16])> {
+) -> Result<(Vec<u8>, Zeroizing<[u8; 16]>)> {
     let path = ccache_path.strip_prefix("FILE:").unwrap_or(ccache_path);
     debug!("[krb] pass-the-ticket for {spn} via {kdc} (ccache: {path})");
 
-    let bytes = std::fs::read(path).with_context(|| format!("read ccache {path}"))?;
+    let bytes = Zeroizing::new(std::fs::read(path).with_context(|| format!("read ccache {path}"))?);
     trace!("[krb] ccache read: {} bytes", bytes.len());
-    let creds = parse_ccache(&bytes)?;
+    let creds = parse_ccache(bytes.as_slice())?;
     trace!("[krb] ccache parsed: {} credential(s)", creds.len());
 
     let tgt_cred = creds
@@ -112,7 +113,7 @@ struct CcachePrincipal {
 struct CcacheCred {
     server: CcachePrincipal,
     client: CcachePrincipal,
-    key: Vec<u8>,
+    key: Zeroizing<Vec<u8>>,
     ticket: Vec<u8>,
 }
 
@@ -182,7 +183,7 @@ fn parse_ccache(bytes: &[u8]) -> Result<Vec<CcacheCred>> {
         let _keytype = r.u16()?;
         let _etype = r.u16()?;
         let klen = r.u16()? as usize;
-        let key = r.take(klen)?.to_vec();
+        let key = Zeroizing::new(r.take(klen)?.to_vec());
         // times: authtime, starttime, endtime, renew_till.
         let _ = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
         let _is_skey = r.u8()?;
@@ -337,7 +338,7 @@ async fn kdc_exchange(kdc: &str, request: &[u8]) -> Result<Vec<u8>> {
 
 struct Tgt {
     ticket: Ticket,
-    session_key: Vec<u8>,
+    session_key: Zeroizing<Vec<u8>>,
     cname: PrincipalName,
     crealm: String,
 }
@@ -345,7 +346,7 @@ struct Tgt {
 impl Tgt {
     fn from_ccache_parts(
         ticket_der: &[u8],
-        session_key: Vec<u8>,
+        session_key: Zeroizing<Vec<u8>>,
         name_type: u32,
         components: &[String],
         realm: String,
@@ -360,7 +361,7 @@ impl Tgt {
 
 struct ServiceTicket {
     ticket: Ticket,
-    session_key: Vec<u8>,
+    session_key: Zeroizing<Vec<u8>>,
     crealm: String,
     cname: PrincipalName,
 }
@@ -379,7 +380,9 @@ fn ap_req_padata(tgt: &Tgt) -> Result<PaData> {
         seq_number: Optional::from(None),
         authorization_data: Optional::from(None),
     });
-    let auth_der = picky_asn1_der::to_vec(&authenticator).map_err(|e| anyhow!("authenticator: {e}"))?;
+    let auth_der = Zeroizing::new(
+        picky_asn1_der::to_vec(&authenticator).map_err(|e| anyhow!("authenticator: {e}"))?,
+    );
     let enc_auth = enc_session(&tgt.session_key, TGS_REQ_PA_DATA_AP_REQ_AUTHENTICATOR, &auth_der)?;
     let ap_req = ApReq::from(ApReqInner {
         pvno: ExplicitContextTag0::from(IntegerAsn1(vec![5])),
@@ -439,12 +442,12 @@ async fn get_service_ticket(tgt: &Tgt, spn: &str, kdc: &str) -> Result<ServiceTi
     })?;
 
     let enc = &tgs_rep.0.enc_part.0.cipher.0 .0;
-    let plain = dec_session(&tgt.session_key, TGS_REP_ENC_SESSION_KEY, enc)?;
-    let kdc_rep = picky_asn1_der::from_bytes::<EncTgsRepPart>(&plain)
+    let plain = Zeroizing::new(dec_session(&tgt.session_key, TGS_REP_ENC_SESSION_KEY, enc)?);
+    let mut kdc_rep = picky_asn1_der::from_bytes::<EncTgsRepPart>(&plain)
         .map(|p| p.0)
         .or_else(|_| picky_asn1_der::from_bytes::<EncAsRepPart>(&plain).map(|p| p.0))
         .map_err(|e| anyhow!("decode EncKDCRepPart: {e}"))?;
-    let session_key = kdc_rep.key.0.key_value.0 .0.clone();
+    let session_key = Zeroizing::new(std::mem::take(&mut kdc_rep.key.0.key_value.0 .0));
     debug!(
         "[krb] service ticket for {spn}: session key {} bytes (etype {})",
         session_key.len(),
@@ -459,9 +462,9 @@ async fn get_service_ticket(tgt: &Tgt, spn: &str, kdc: &str) -> Result<ServiceTi
     })
 }
 
-fn build_ap_req_gss(st: &ServiceTicket) -> Result<(Vec<u8>, [u8; 16])> {
-    let mut subkey = [0u8; 16];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut subkey);
+fn build_ap_req_gss(st: &ServiceTicket) -> Result<(Vec<u8>, Zeroizing<[u8; 16]>)> {
+    let mut subkey = Zeroizing::new([0u8; 16]);
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), subkey.as_mut());
     trace!(
         "[krb] building AP-REQ (fresh AES128 subkey, service etype {})",
         session_etype(&st.session_key)
@@ -472,7 +475,7 @@ fn build_ap_req_gss(st: &ServiceTicket) -> Result<(Vec<u8>, [u8; 16])> {
     gss_cksum.extend_from_slice(&[0u8; 16]);
     gss_cksum.extend_from_slice(&0x0000_003cu32.to_le_bytes());
 
-    let authenticator = Authenticator::from(AuthenticatorInner {
+    let mut authenticator = Authenticator::from(AuthenticatorInner {
         authenticator_vno: ExplicitContextTag0::from(IntegerAsn1(vec![5])),
         crealm: ExplicitContextTag1::from(krb_string(&st.crealm)?),
         cname: ExplicitContextTag2::from(st.cname.clone()),
@@ -489,7 +492,12 @@ fn build_ap_req_gss(st: &ServiceTicket) -> Result<(Vec<u8>, [u8; 16])> {
         seq_number: Optional::from(None),
         authorization_data: Optional::from(None),
     });
-    let auth_der = picky_asn1_der::to_vec(&authenticator).map_err(|e| anyhow!("authenticator: {e}"))?;
+    let auth_der = Zeroizing::new(
+        picky_asn1_der::to_vec(&authenticator).map_err(|e| anyhow!("authenticator: {e}"))?,
+    );
+    if let Some(ref mut sk) = authenticator.0.subkey.0 {
+        sk.0.key_value.0 .0.zeroize();
+    }
     let enc_auth = enc_session(&st.session_key, 11, &auth_der)?;
 
     let ap_req = ApReq::from(ApReqInner {

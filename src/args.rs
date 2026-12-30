@@ -1,5 +1,6 @@
 //! Parsing arguments
 use log::{info,debug,trace};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 #[cfg(not(feature = "noargs"))]
 use clap::{Arg, ArgAction, value_parser, Command};
 
@@ -10,7 +11,7 @@ use crate::utils::exec::run;
 #[cfg(feature = "noargs")]
 use regex::Regex;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Options {
     pub domain: String,
     pub username: Option<String>,
@@ -55,6 +56,19 @@ impl Options {
     /// are available, so SMB-based modules must be skipped).
     pub fn uses_cert(&self) -> bool {
         self.pfx.is_some() || self.crt.is_some()
+    }
+
+    /// Overwrite in-memory credential fields (`password`, `hashes`, `pfx_pass`).
+    pub fn zeroize_credentials(&mut self) {
+        if let Some(ref mut p) = self.password {
+            p.zeroize();
+        }
+        if let Some(ref mut h) = self.hashes {
+            h.zeroize();
+        }
+        if let Some(ref mut pp) = self.pfx_pass {
+            pp.zeroize();
+        }
     }
 
     /// Log every parsed argument 
@@ -102,6 +116,62 @@ impl Options {
         trace!("Throttle: {}", self.throttle);
         trace!("Jitter: {}", self.jitter);
         trace!("Computer expiry days: {}", self.computer_expiry_days);
+    }
+}
+
+impl Drop for Options {
+    fn drop(&mut self) {
+        self.zeroize_credentials();
+    }
+}
+
+impl ZeroizeOnDrop for Options {}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |o: &Option<String>| {
+            if o.as_deref().is_some_and(|s| !s.is_empty()) {
+                "[REDACTED]"
+            } else {
+                "None"
+            }
+        };
+        f.debug_struct("Options")
+            .field("domain", &self.domain)
+            .field("username", &self.username)
+            .field("password", &redact(&self.password))
+            .field("ldapfqdn", &self.ldapfqdn)
+            .field("ip", &self.ip)
+            .field("port", &self.port)
+            .field("name_server", &self.name_server)
+            .field("path", &self.path)
+            .field("collection_method", &self.collection_method)
+            .field("ldaps", &self.ldaps)
+            .field("transport", &self.transport)
+            .field("dns_tcp", &self.dns_tcp)
+            .field("fqdn_resolver", &self.fqdn_resolver)
+            .field("hashes", &redact(&self.hashes))
+            .field("kerberos", &self.kerberos)
+            .field("pfx", &self.pfx)
+            .field("pfx_pass", &redact(&self.pfx_pass))
+            .field("crt", &self.crt)
+            .field("key", &self.key)
+            .field("zip", &self.zip)
+            .field("verbose", &self.verbose)
+            .field("ldap_filter", &self.ldap_filter)
+            .field("cache", &self.cache)
+            .field("cache_buffer_size", &self.cache_buffer_size)
+            .field("resume", &self.resume)
+            .field("ldap_timeout", &self.ldap_timeout)
+            .field("smb_timeout", &self.smb_timeout)
+            .field("host_timeout", &self.host_timeout)
+            .field("http_timeout", &self.http_timeout)
+            .field("computer_expiry_days", &self.computer_expiry_days)
+            .field("workers", &self.workers)
+            .field("throttle", &self.throttle)
+            .field("jitter", &self.jitter)
+            .field("opsec", &self.opsec)
+            .finish()
     }
 }
 
@@ -407,7 +477,13 @@ fn cli() -> Command {
 pub fn extract_args() -> Options {
 
     // Get arguments
-    let matches = cli().get_matches();
+    let mut matches = cli().get_matches();
+
+    // Move secret arguments out of ArgMatches before borrowing other fields,
+    // so clap does not retain duplicate unzeroized copies on the heap.
+    let password = matches.remove_one::<String>("ldappassword");
+    let hashes = matches.remove_one::<String>("hashes");
+    let pfx_pass = matches.remove_one::<String>("pfx-pass");
 
     // Now get values
     let d = matches
@@ -416,12 +492,6 @@ pub fn extract_args() -> Options {
         .unwrap();
     let username = matches
         .get_one::<String>("ldapusername")
-        .map(|s| s.to_owned());
-    let password = matches
-        .get_one::<String>("ldappassword")
-        .map(|s| s.to_owned());
-    let hashes = matches
-        .get_one::<String>("hashes")
         .map(|s| s.to_owned());
     let f = matches.get_one::<String>("ldapfqdn").cloned();
     let ip = matches.get_one::<String>("ldapip").cloned();    
@@ -459,7 +529,6 @@ pub fn extract_args() -> Options {
         .unwrap_or(false);
     // Certificate authentication paths
     let pfx = matches.get_one::<String>("pfx").cloned();
-    let pfx_pass = matches.get_one::<String>("pfx-pass").cloned();
     let crt = matches.get_one::<String>("crt").cloned();
     let key = matches.get_one::<String>("key").cloned();
     let v = match matches.get_count("v") {
