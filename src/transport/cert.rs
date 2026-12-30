@@ -18,6 +18,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::version::TLS12;
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use zeroize::Zeroizing;
 
 /// Build a rustls `ClientConfig` presenting the given client certificate.
 pub fn build_client_config(
@@ -49,8 +50,8 @@ fn load_pfx(
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     use p12_keystore::{KeyStore, KeyStoreEntry, Pkcs12ImportPolicy};
 
-    let data = std::fs::read(path).with_context(|| format!("read pfx {path}"))?;
-    let ks = KeyStore::from_pkcs12(&data, password, Pkcs12ImportPolicy::default())
+    let data = Zeroizing::new(std::fs::read(path).with_context(|| format!("read pfx {path}"))?);
+    let ks = KeyStore::from_pkcs12(data.as_slice(), password, Pkcs12ImportPolicy::default())
         .map_err(|e| anyhow!("parse pfx (convert to PEM with `openssl pkcs12` if this fails): {e:?}"))?;
 
     for (_alias, entry) in ks.entries() {
@@ -77,7 +78,7 @@ fn load_pem(
     key: &str,
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     let crt_bytes = std::fs::read(crt).with_context(|| format!("read crt {crt}"))?;
-    let key_bytes = std::fs::read(key).with_context(|| format!("read key {key}"))?;
+    let key_bytes = Zeroizing::new(std::fs::read(key).with_context(|| format!("read key {key}"))?);
 
     let certs = rustls_pemfile::certs(&mut &crt_bytes[..])
         .collect::<std::result::Result<Vec<_>, _>>()
@@ -86,7 +87,7 @@ fn load_pem(
         return Err(anyhow!("no certificate in {crt}"));
     }
 
-    let key_der = rustls_pemfile::private_key(&mut &key_bytes[..])
+    let key_der = rustls_pemfile::private_key(&mut key_bytes.as_slice())
         .map_err(|e| anyhow!("parse key: {e}"))?
         .ok_or_else(|| anyhow!("no private key in {key}"))?;
 

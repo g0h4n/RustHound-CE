@@ -64,6 +64,7 @@ rustls-pemfile   = "2"
 rustls-pki-types = "1"
 # PKCS#12 (.pfx) parsing, pure Rust.
 p12-keystore = "0.3"
+zeroize = { version = "1.8", features = ["derive"] }
 
 [features]
 noargs = ["winreg"] # Only available for Windows

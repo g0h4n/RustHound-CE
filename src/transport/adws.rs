@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use colored::Colorize;
 use log::{debug, error, info, warn};
 use std::error::Error;
+use zeroize::Zeroizing;
 
 /// Attributes requested per object, mirroring the LDAP collector: all default
 /// attributes (`*`), the security descriptor (returned via the SD-flags
@@ -76,7 +77,7 @@ pub async fn adws_auth(options: &Options) -> Result<AdwsTransport, Box<dyn Error
     // A present-but-malformed hash is an error, not a silent fallback to
     // password (parse_hash returns None for both absent and malformed).
     let creds = if options.hashes.is_some() {
-        let nt_hash = match parse_hash(options.hashes.as_deref()) {
+        let nt_hash = match parse_hash(options.hashes.as_deref()).map(Zeroizing::new) {
             Some(h) => h,
             None => {
                 error!("Invalid NT hash: expected 'LMHASH:NTHASH', ':NTHASH' or a bare 32-hex NT hash");
@@ -84,11 +85,11 @@ pub async fn adws_auth(options: &Options) -> Result<AdwsTransport, Box<dyn Error
             }
         };
         debug!("ADWS auth: NTLM pass-the-hash as {nt_domain}\\{username}");
-        Credentials::NtHash { domain: nt_domain, username, nt_hash }
+        Credentials::NtHash { domain: nt_domain, username, nt_hash: *nt_hash }
     } else {
         let password = match &options.password {
             Some(p) => p.to_owned(),
-            None => rpassword::prompt_password("Password: ").unwrap_or("not set".to_string()),
+            None => rpassword::prompt_password("Password: ").unwrap_or_else(|_| "not set".to_string()),
         };
         debug!("ADWS auth: NTLM password as {nt_domain}\\{username}");
         Credentials::Password { domain: nt_domain, username, password }
